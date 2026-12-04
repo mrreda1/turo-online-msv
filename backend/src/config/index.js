@@ -13,6 +13,6 @@ module.exports = {
   },
   employeeIdLength: Number(process.env.EMPLOYEE_ID_LENGTH) || 0,
   submitGraceSeconds: Number(process.env.SUBMIT_GRACE_SECONDS) || 30,
-  corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  corsOrigin: process.env.CORS_ORIGIN || 'turo-online-msv.vercel.app',
   lobs: ['us', 'au', 'uk', 'host_claims', 'tier1', 'spanish', 'canada_french'],
 };
