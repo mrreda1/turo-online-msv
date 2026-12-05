@@ -24,42 +24,42 @@ function cleanMeta(body) {
   };
 }
 
-exports.list = (_req, res) => res.json({ exams: examModel.list(), lobs: config.lobs });
+exports.list = async (_req, res) => res.json({ exams: await examModel.list(), lobs: config.lobs });
 
-exports.get = (req, res) => {
-  const exam = examModel.getFull(Number(req.params.id));
+exports.get = async (req, res) => {
+  const exam = await examModel.getFull(req.params.id);
   if (!exam) throw new HttpError(404, 'Exam not found');
   res.json(exam);
 };
 
-exports.create = (req, res) => {
+exports.create = async (req, res) => {
   const meta = cleanMeta(req.body);
   const questions = normalizeQuestions(req.body.questions);
-  const id = examModel.create(meta, questions);
-  res.status(201).json(examModel.getFull(id));
+  const id = await examModel.create(meta, questions);
+  res.status(201).json(await examModel.getFull(id));
 };
 
-exports.update = (req, res) => {
-  const id = Number(req.params.id);
-  if (!examModel.byId(id)) throw new HttpError(404, 'Exam not found');
+exports.update = async (req, res) => {
+  const id = req.params.id;
+  if (!(await examModel.byId(id))) throw new HttpError(404, 'Exam not found');
   const meta = cleanMeta(req.body);
   let questions = null;
   if (req.body.questions !== undefined) {
-    if (examModel.hasAttempts(id)) {
+    if (await examModel.hasAttempts(id)) {
       throw new HttpError(409, 'Questions are locked because this exam already has attempts. Create a new exam instead.');
     }
     questions = normalizeQuestions(req.body.questions);
   }
-  examModel.update(id, meta, questions);
-  res.json(examModel.getFull(id));
+  await examModel.update(id, meta, questions);
+  res.json(await examModel.getFull(id));
 };
 
-exports.remove = (req, res) => {
-  const id = Number(req.params.id);
-  if (!examModel.byId(id)) throw new HttpError(404, 'Exam not found');
-  if (examModel.hasAttempts(id) && req.query.force !== 'true') {
+exports.remove = async (req, res) => {
+  const id = req.params.id;
+  if (!(await examModel.byId(id))) throw new HttpError(404, 'Exam not found');
+  if ((await examModel.hasAttempts(id)) && req.query.force !== 'true') {
     throw new HttpError(409, 'This exam has results. Deleting it also deletes those results.');
   }
-  examModel.remove(id);
+  await examModel.remove(id);
   res.status(204).end();
 };

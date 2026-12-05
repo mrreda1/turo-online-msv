@@ -27,13 +27,13 @@ export default function AdminLogin() {
   }
 
   return (
-    <main className="join">
-      <form onSubmit={submit} className="join-form card">
-        <h1>Admin login</h1>
-        <label>Username<input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus /></label>
-        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn primary" disabled={busy || !username || !password}>{busy ? 'Signing in…' : 'Sign in'}</button>
+    <main className="login">
+      <form onSubmit={submit} className="login-box">
+        <h1>Admin sign in</h1>
+        <label className="field">Username<input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus /></label>
+        <label className="field">Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
+        {error && <p className="error-text" role="alert">{error}</p>}
+        <button className="btn primary big" disabled={busy || !username || !password}>{busy ? 'Signing in' : 'Sign in'}</button>
       </form>
     </main>
   );

@@ -25,6 +25,7 @@ async function request(path, { method = 'GET', body, admin = false } = {}) {
 }
 
 export const examApi = {
+  lookup: (token) => request('/exam/lookup', { method: 'POST', body: { token } }),
   start: (token) => request('/exam/start', { method: 'POST', body: { token } }),
   submit: (token, answers) => request('/exam/submit', { method: 'POST', body: { token, answers } }),
 };
@@ -39,8 +40,7 @@ export const adminApi = {
     const res = await fetch(`/api/admin${path}`, { headers: { Authorization: `Bearer ${getAdminToken()}` } });
     if (!res.ok) throw new Error('Download failed');
     const url = URL.createObjectURL(await res.blob());
-    const a = Object.assign(document.createElement('a'), { href: url, download: filename });
-    a.click();
+    Object.assign(document.createElement('a'), { href: url, download: filename }).click();
     URL.revokeObjectURL(url);
   },
 };
@@ -55,4 +55,24 @@ export const LOBS = {
   canada_french: 'Canada (French)',
 };
 
-export const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
+export function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  const opts = { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+  return d.toLocaleString([], opts);
+}
+
+export function fmtClock(totalSeconds) {
+  const s = Math.max(0, totalSeconds);
+  const h = Math.floor(s / 3600);
+  const m = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const sec = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${m}:${sec}` : `${m}:${sec}`;
+}
+
+export function fmtDuration(startIso, endIso) {
+  if (!startIso || !endIso) return '—';
+  const s = Math.round((new Date(endIso) - new Date(startIso)) / 1000);
+  return s < 0 ? '—' : fmtClock(s);
+}

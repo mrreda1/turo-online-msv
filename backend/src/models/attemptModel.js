@@ -1,85 +1,111 @@
-const db = require('../db/database');
+const { col, oid } = require('../db/client');
+const { load } = require('./tokenModel');
 
-const RESULT_SELECT = `
-  SELECT a.id, a.started_at, a.submitted_at, a.score, a.total, a.percent, a.passed, a.timed_out,
-         u.employee_id, u.name AS user_name, u.email,
-         e.id AS exam_id, e.title AS exam_title, e.lob, e.pass_percent,
-         t.token
-  FROM attempts a
-  JOIN users u ON u.id = a.user_id
-  JOIN exams e ON e.id = a.exam_id
-  JOIN tokens t ON t.id = a.token_id`;
+const SUBMITTED = { 'attempt.submitted_at': { $ne: null } };
+
+const resultRow = ({ t, u, e }) => ({
+  id: String(t._id),
+  started_at: t.attempt.started_at,
+  submitted_at: t.attempt.submitted_at,
+  score: t.attempt.score,
+  total: t.attempt.total,
+  percent: t.attempt.percent,
+  passed: !!t.attempt.passed,
+  timed_out: !!t.attempt.timed_out,
+  employee_id: u.employee_id,
+  user_name: u.name,
+  email: u.email,
+  exam_id: String(e._id),
+  exam_title: e.title,
+  lob: e.lob,
+  pass_percent: e.pass_percent,
+  token: t.token,
+});
 
 module.exports = {
-  byTokenId: (tokenId) => db.prepare('SELECT * FROM attempts WHERE token_id = ?').get(tokenId),
-
-  start(token, startedAt, deadlineAt) {
-    return db.transaction(() => {
-      const r = db
-        .prepare('INSERT INTO attempts (token_id, exam_id, user_id, started_at, deadline_at) VALUES (?, ?, ?, ?, ?)')
-        .run(token.id, token.exam_id, token.user_id, startedAt, deadlineAt);
-      db.prepare("UPDATE tokens SET status = 'in_progress' WHERE id = ?").run(token.id);
-      return db.prepare('SELECT * FROM attempts WHERE id = ?').get(r.lastInsertRowid);
-    })();
-  },
-
-  /** Store the graded result and mark the token completed, atomically. */
-  finalize(attempt, { responses, score, total, percent, passed, timedOut, submittedAt }) {
-    db.transaction(() => {
-      const ins = db.prepare(
-        'INSERT OR REPLACE INTO attempt_responses (attempt_id, question_id, answer_id, is_correct) VALUES (?, ?, ?, ?)'
-      );
-      for (const r of responses) ins.run(attempt.id, r.questionId, r.answerId, r.isCorrect ? 1 : 0);
-      db.prepare(
-        `UPDATE attempts SET submitted_at = ?, score = ?, total = ?, percent = ?, passed = ?, timed_out = ? WHERE id = ?`
-      ).run(submittedAt, score, total, percent, passed ? 1 : 0, timedOut ? 1 : 0, attempt.id);
-      db.prepare("UPDATE tokens SET status = 'completed' WHERE id = ?").run(attempt.token_id);
-    })();
-  },
-
-  results({ examId, lob, search } = {}) {
-    const where = ['a.submitted_at IS NOT NULL'];
-    const params = [];
-    if (examId) { where.push('e.id = ?'); params.push(examId); }
-    if (lob) { where.push('e.lob = ?'); params.push(lob); }
-    if (search) {
-      where.push('(u.name LIKE ? OR u.employee_id LIKE ? OR u.email LIKE ?)');
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  /** Results are the submitted attempts embedded in token documents. The result id is the token id. */
+  async results({ examId, lob, search } = {}) {
+    const filter = { ...SUBMITTED };
+    let examIds = null;
+    if (lob) examIds = (await (await col('exams')).find({ lob }, { projection: { _id: 1 } }).toArray()).map((e) => e._id);
+    if (examId) {
+      const one = oid(examId);
+      if (!one) return [];
+      examIds = examIds ? examIds.filter((x) => String(x) === String(one)) : [one];
     }
-    return db.prepare(`${RESULT_SELECT} WHERE ${where.join(' AND ')} ORDER BY a.submitted_at DESC`).all(...params);
+    if (examIds) filter.exam_id = { $in: examIds };
+
+    const docs = await (await col('tokens')).find(filter).sort({ 'attempt.submitted_at': -1 }).toArray();
+    let rows = (await load(docs)).map(resultRow);
+    const q = (search || '').trim().toLowerCase();
+    if (q) rows = rows.filter((r) => `${r.user_name} ${r.employee_id} ${r.email}`.toLowerCase().includes(q));
+    return rows;
   },
 
-  detail(id) {
-    const attempt = db.prepare(`${RESULT_SELECT} WHERE a.id = ?`).get(id);
-    if (!attempt) return null;
-    attempt.responses = db
-      .prepare(
-        `SELECT q.id AS question_id, q.text AS question, r.is_correct,
-                chosen.text AS chosen, correct.text AS correct
-         FROM attempt_responses r
-         JOIN questions q ON q.id = r.question_id
-         LEFT JOIN answers chosen ON chosen.id = r.answer_id
-         LEFT JOIN answers correct ON correct.question_id = q.id AND correct.is_correct = 1
-         WHERE r.attempt_id = ? ORDER BY q.position, q.id`
-      )
-      .all(id)
-      .map((r) => ({ ...r, is_correct: !!r.is_correct }));
-    return attempt;
+  async detail(id) {
+    const _id = oid(id);
+    if (!_id) return null;
+    const t = await (await col('tokens')).findOne({ _id, ...SUBMITTED });
+    if (!t) return null;
+    const [loaded] = await load([t]);
+    if (!loaded) return null;
+    const exam = await (await col('exams')).findOne({ _id: t.exam_id });
+    const byQuestion = new Map((t.attempt.responses || []).map((r) => [String(r.question_id), r]));
+    const responses = exam.questions
+      .filter((q) => byQuestion.has(String(q._id)))
+      .map((q) => {
+        const r = byQuestion.get(String(q._id));
+        const chosen = r.answer_id ? q.answers.find((a) => String(a._id) === String(r.answer_id)) : null;
+        const correct = q.answers.find((a) => a.is_correct);
+        return { question_id: String(q._id), question: q.text, is_correct: !!r.is_correct, chosen: chosen ? chosen.text : null, correct: correct ? correct.text : null };
+      });
+    return { ...resultRow(loaded), responses };
   },
 
-  remove: (id) => db.prepare('DELETE FROM attempts WHERE id = ?').run(id).changes > 0,
+  /** Deletes the stored result only; the token stays marked as used. */
+  async remove(id) {
+    const _id = oid(id);
+    if (!_id) return false;
+    const r = await (await col('tokens')).updateOne({ _id, ...SUBMITTED }, { $unset: { attempt: '' } });
+    return r.modifiedCount > 0;
+  },
 
-  stats() {
-    const one = (sql) => db.prepare(sql).get().n;
-    const avg = db.prepare('SELECT ROUND(AVG(percent), 1) AS n FROM attempts WHERE submitted_at IS NOT NULL').get().n;
-    return {
-      exams: one('SELECT COUNT(*) AS n FROM exams'),
-      users: one('SELECT COUNT(*) AS n FROM users'),
-      tokensUnused: one("SELECT COUNT(*) AS n FROM tokens WHERE status = 'unused'"),
-      tokensInProgress: one("SELECT COUNT(*) AS n FROM tokens WHERE status = 'in_progress'"),
-      completed: one('SELECT COUNT(*) AS n FROM attempts WHERE submitted_at IS NOT NULL'),
-      passed: one('SELECT COUNT(*) AS n FROM attempts WHERE passed = 1'),
-      averagePercent: avg,
-    };
+  /** How often each question was answered correctly (graded attempts only, timed-out ones excluded). */
+  async analysis(examId) {
+    const _id = oid(examId);
+    if (!_id) return [];
+    const exam = await (await col('exams')).findOne({ _id });
+    if (!exam) return [];
+    const tokens = await (await col('tokens'))
+      .find({ exam_id: _id, ...SUBMITTED, 'attempt.timed_out': false }, { projection: { 'attempt.responses': 1 } })
+      .toArray();
+    const tally = new Map(exam.questions.map((q) => [String(q._id), { attempts: 0, correct: 0 }]));
+    for (const t of tokens) {
+      for (const r of t.attempt.responses || []) {
+        const row = tally.get(String(r.question_id));
+        if (!row) continue;
+        row.attempts += 1;
+        if (r.is_correct) row.correct += 1;
+      }
+    }
+    return exam.questions.map((q) => {
+      const { attempts, correct } = tally.get(String(q._id));
+      return { question_id: String(q._id), text: q.text, attempts, correct, percent: attempts ? Math.round((correct / attempts) * 100) : null };
+    });
+  },
+
+  async stats() {
+    const [exams, users, tokens] = await Promise.all([col('exams'), col('users'), col('tokens')]);
+    const [examCount, userCount, unused, inProgress, completed, passed, percents] = await Promise.all([
+      exams.countDocuments({}),
+      users.countDocuments({}),
+      tokens.countDocuments({ status: 'unused' }),
+      tokens.countDocuments({ status: 'in_progress' }),
+      tokens.countDocuments(SUBMITTED),
+      tokens.countDocuments({ 'attempt.passed': true }),
+      tokens.find(SUBMITTED, { projection: { 'attempt.percent': 1 } }).toArray(),
+    ]);
+    const avg = percents.length ? Math.round((percents.reduce((s, t) => s + t.attempt.percent, 0) / percents.length) * 10) / 10 : null;
+    return { exams: examCount, users: userCount, tokensUnused: unused, tokensInProgress: inProgress, completed, passed, averagePercent: avg };
   },
 };

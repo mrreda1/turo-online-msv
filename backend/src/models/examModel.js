@@ -1,113 +1,142 @@
-const db = require('../db/database');
+const { col, oid, ObjectId } = require('../db/client');
 
-function insertQuestions(examId, questions) {
-  const insQ = db.prepare('INSERT INTO questions (exam_id, text, position) VALUES (?, ?, ?)');
-  const insA = db.prepare('INSERT INTO answers (question_id, text, is_correct, position) VALUES (?, ?, ?, ?)');
-  questions.forEach((q, qi) => {
-    const qid = insQ.run(examId, q.text, qi).lastInsertRowid;
-    q.answers.forEach((a, ai) => insA.run(qid, a.text, a.is_correct ? 1 : 0, ai));
-  });
+const meta = (e) => ({
+  id: String(e._id),
+  lob: e.lob,
+  title: e.title,
+  duration_minutes: e.duration_minutes,
+  pass_percent: e.pass_percent,
+  show_correct_answers: !!e.show_correct_answers,
+  is_active: !!e.is_active,
+  created_at: e.created_at,
+});
+
+/** Questions and answers are embedded in the exam document, each with its own id. */
+const buildQuestions = (questions) =>
+  questions.map((q) => ({
+    _id: new ObjectId(),
+    text: q.text,
+    answers: q.answers.map((a) => ({ _id: new ObjectId(), text: a.text, is_correct: !!a.is_correct })),
+  }));
+
+const metaFields = (m) => ({
+  lob: m.lob,
+  title: m.title,
+  duration_minutes: m.duration_minutes,
+  pass_percent: m.pass_percent,
+  show_correct_answers: !!m.show_correct_answers,
+  is_active: !!m.is_active,
+});
+
+async function getDoc(id) {
+  const _id = oid(id);
+  if (!_id) return null;
+  return (await col('exams')).findOne({ _id });
 }
 
-const hasAttempts = (examId) =>
-  !!db.prepare('SELECT 1 FROM attempts WHERE exam_id = ? LIMIT 1').get(examId);
-
-function getFull(examId) {
-  const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(examId);
-  if (!exam) return null;
-  const questions = db.prepare('SELECT * FROM questions WHERE exam_id = ? ORDER BY position, id').all(examId);
-  const answers = db
-    .prepare(
-      `SELECT a.* FROM answers a JOIN questions q ON q.id = a.question_id
-       WHERE q.exam_id = ? ORDER BY a.position, a.id`
-    )
-    .all(examId);
-  exam.questions = questions.map((q) => ({
-    ...q,
-    answers: answers.filter((a) => a.question_id === q.id).map((a) => ({ ...a, is_correct: !!a.is_correct })),
-  }));
-  exam.has_attempts = hasAttempts(examId);
-  return exam;
+async function hasAttempts(examId) {
+  const _id = oid(examId);
+  if (!_id) return false;
+  return (await (await col('tokens')).countDocuments({ exam_id: _id, attempt: { $exists: true } }, { limit: 1 })) > 0;
 }
 
 module.exports = {
   hasAttempts,
-  getFull,
-  byId: (id) => db.prepare('SELECT * FROM exams WHERE id = ?').get(id),
 
-  list: () =>
-    db
-      .prepare(
-        `SELECT e.*,
-           (SELECT COUNT(*) FROM questions q WHERE q.exam_id = e.id) AS question_count,
-           (SELECT COUNT(*) FROM tokens t WHERE t.exam_id = e.id) AS token_count,
-           (SELECT COUNT(*) FROM attempts a WHERE a.exam_id = e.id AND a.submitted_at IS NOT NULL) AS completed_count
-         FROM exams e ORDER BY e.created_at DESC, e.id DESC`
-      )
-      .all(),
-
-  create(meta, questions) {
-    return db.transaction(() => {
-      const r = db
-        .prepare(
-          `INSERT INTO exams (lob, title, duration_minutes, pass_percent, show_correct_answers, is_active)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        )
-        .run(meta.lob, meta.title, meta.duration_minutes, meta.pass_percent, meta.show_correct_answers ? 1 : 0, meta.is_active ? 1 : 0);
-      insertQuestions(r.lastInsertRowid, questions);
-      return r.lastInsertRowid;
-    })();
+  async byId(id) {
+    const d = await getDoc(id);
+    return d && meta(d);
   },
 
-  update(id, meta, questions) {
-    db.transaction(() => {
-      db.prepare(
-        `UPDATE exams SET lob = ?, title = ?, duration_minutes = ?, pass_percent = ?,
-         show_correct_answers = ?, is_active = ? WHERE id = ?`
-      ).run(meta.lob, meta.title, meta.duration_minutes, meta.pass_percent, meta.show_correct_answers ? 1 : 0, meta.is_active ? 1 : 0, id);
-      if (questions) {
-        db.prepare('DELETE FROM questions WHERE exam_id = ?').run(id);
-        insertQuestions(id, questions);
-      }
-    })();
+  async findByTitle(title, lob) {
+    const d = await (await col('exams')).findOne({ title, lob }, { projection: { _id: 1 } });
+    return d && String(d._id);
   },
 
-  remove: (id) => db.prepare('DELETE FROM exams WHERE id = ?').run(id).changes > 0,
+  async questionCount(id) {
+    const d = await getDoc(id);
+    return d ? d.questions.length : 0;
+  },
+
+  async getFull(id) {
+    const d = await getDoc(id);
+    if (!d) return null;
+    return {
+      ...meta(d),
+      has_attempts: await hasAttempts(id),
+      questions: d.questions.map((q) => ({
+        id: String(q._id),
+        text: q.text,
+        answers: q.answers.map((a) => ({ id: String(a._id), text: a.text, is_correct: !!a.is_correct })),
+      })),
+    };
+  },
+
+  async list() {
+    const [exams, tokens] = await Promise.all([
+      (await col('exams')).find({}).toArray(),
+      (await col('tokens')).find({}, { projection: { exam_id: 1, 'attempt.submitted_at': 1 } }).toArray(),
+    ]);
+    const tally = new Map();
+    for (const t of tokens) {
+      const k = String(t.exam_id);
+      const row = tally.get(k) || { tokens: 0, completed: 0 };
+      row.tokens += 1;
+      if (t.attempt?.submitted_at) row.completed += 1;
+      tally.set(k, row);
+    }
+    return exams
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map((e) => ({
+        ...meta(e),
+        question_count: e.questions.length,
+        token_count: tally.get(String(e._id))?.tokens || 0,
+        completed_count: tally.get(String(e._id))?.completed || 0,
+      }));
+  },
+
+  async create(m, questions) {
+    const doc = { ...metaFields(m), created_at: new Date().toISOString(), questions: buildQuestions(questions) };
+    await (await col('exams')).insertOne(doc);
+    return String(doc._id);
+  },
+
+  async update(id, m, questions) {
+    const $set = metaFields(m);
+    if (questions) $set.questions = buildQuestions(questions);
+    await (await col('exams')).updateOne({ _id: oid(id) }, { $set });
+  },
+
+  /** Deletes the exam and every token (with its attempt) issued for it. */
+  async remove(id) {
+    const _id = oid(id);
+    if (!_id) return false;
+    await (await col('tokens')).deleteMany({ exam_id: _id });
+    return (await (await col('exams')).deleteOne({ _id })).deletedCount > 0;
+  },
 
   /** Questions + options for the examinee. Never includes is_correct. */
-  forTaker(examId) {
-    const questions = db.prepare('SELECT id, text FROM questions WHERE exam_id = ? ORDER BY position, id').all(examId);
-    const answers = db
-      .prepare(
-        `SELECT a.id, a.question_id, a.text FROM answers a JOIN questions q ON q.id = a.question_id
-         WHERE q.exam_id = ? ORDER BY a.position, a.id`
-      )
-      .all(examId);
-    return questions.map((q) => ({
-      id: q.id,
+  async forTaker(id) {
+    const d = await getDoc(id);
+    return d.questions.map((q) => ({
+      id: String(q._id),
       text: q.text,
-      answers: answers.filter((a) => a.question_id === q.id).map((a) => ({ id: a.id, text: a.text })),
+      answers: q.answers.map((a) => ({ id: String(a._id), text: a.text })),
     }));
   },
 
-  /** Grading key: questionId -> { correctId, correctText, validIds:Set, text } */
-  gradingKey(examId) {
-    const rows = db
-      .prepare(
-        `SELECT q.id AS qid, q.text AS qtext, a.id AS aid, a.text AS atext, a.is_correct
-         FROM questions q JOIN answers a ON a.question_id = q.id
-         WHERE q.exam_id = ? ORDER BY q.position, q.id, a.position, a.id`
-      )
-      .all(examId);
+  /** Grading key: questionId -> { text, correctId, correctText, validIds:Set } (all ids as strings). */
+  async gradingKey(id) {
+    const d = await getDoc(id);
     const key = new Map();
-    for (const r of rows) {
-      if (!key.has(r.qid)) key.set(r.qid, { text: r.qtext, correctId: null, correctText: null, validIds: new Set() });
-      const k = key.get(r.qid);
-      k.validIds.add(r.aid);
-      if (r.is_correct) {
-        k.correctId = r.aid;
-        k.correctText = r.atext;
-      }
+    for (const q of d.questions) {
+      const correct = q.answers.find((a) => a.is_correct);
+      key.set(String(q._id), {
+        text: q.text,
+        correctId: correct ? String(correct._id) : null,
+        correctText: correct ? correct.text : null,
+        validIds: new Set(q.answers.map((a) => String(a._id))),
+      });
     }
     return key;
   },

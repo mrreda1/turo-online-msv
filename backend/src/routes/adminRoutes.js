@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const rateLimit = require('express-rate-limit');
+const { limit } = require('../middleware/rateLimit');
 const requireAdmin = require('../middleware/auth');
 const auth = require('../controllers/authController');
 const users = require('../controllers/userController');
@@ -7,13 +7,7 @@ const exams = require('../controllers/examController');
 const tokens = require('../controllers/tokenController');
 const results = require('../controllers/resultController');
 
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many login attempts. Try again in 15 minutes.' },
-});
+const loginLimiter = limit({ name: 'login', max: 10, windowMs: 15 * 60 * 1000, message: 'Too many login attempts. Try again in 15 minutes.' });
 
 router.post('/login', loginLimiter, auth.login);
 
@@ -41,6 +35,7 @@ router.delete('/tokens/:id', tokens.remove);
 
 router.get('/results', results.list);
 router.get('/results/export.csv', results.exportCsv);
+router.get('/results/analysis', results.analysis);
 router.get('/results/:id', results.detail);
 router.delete('/results/:id', results.remove);
 

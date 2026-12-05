@@ -3,21 +3,27 @@ const { toCsv } = require('../utils/csv');
 const attemptModel = require('../models/attemptModel');
 
 const filters = (req) => ({
-  examId: req.query.examId ? Number(req.query.examId) : undefined,
+  examId: req.query.examId ? String(req.query.examId) : undefined,
   lob: req.query.lob || undefined,
   search: (req.query.search || '').trim() || undefined,
 });
 
-exports.list = (req, res) => res.json(attemptModel.results(filters(req)));
+exports.list = async (req, res) => res.json(await attemptModel.results(filters(req)));
 
-exports.detail = (req, res) => {
-  const d = attemptModel.detail(Number(req.params.id));
+exports.detail = async (req, res) => {
+  const d = await attemptModel.detail(req.params.id);
   if (!d) throw new HttpError(404, 'Result not found');
   res.json(d);
 };
 
-exports.exportCsv = (req, res) => {
-  const rows = attemptModel.results(filters(req));
+exports.analysis = async (req, res) => {
+  const examId = String(req.query.examId || '');
+  if (!examId) throw new HttpError(400, 'examId is required');
+  res.json(await attemptModel.analysis(examId));
+};
+
+exports.exportCsv = async (req, res) => {
+  const rows = await attemptModel.results(filters(req));
   const csv = toCsv(
     ['Employee ID', 'Name', 'Email', 'Exam', 'LOB', 'Score', 'Total', 'Percent', 'Result', 'Timed out', 'Started', 'Submitted'],
     rows.map((r) => [r.employee_id, r.user_name, r.email, r.exam_title, r.lob, r.score, r.total, r.percent,
@@ -27,9 +33,9 @@ exports.exportCsv = (req, res) => {
   res.send('\uFEFF' + csv);
 };
 
-exports.remove = (req, res) => {
-  if (!attemptModel.remove(Number(req.params.id))) throw new HttpError(404, 'Result not found');
+exports.remove = async (req, res) => {
+  if (!(await attemptModel.remove(req.params.id))) throw new HttpError(404, 'Result not found');
   res.status(204).end();
 };
 
-exports.stats = (_req, res) => res.json(attemptModel.stats());
+exports.stats = async (_req, res) => res.json(await attemptModel.stats());

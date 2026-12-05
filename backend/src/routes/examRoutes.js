@@ -1,16 +1,13 @@
 const router = require('express').Router();
-const rateLimit = require('express-rate-limit');
+const { limit } = require('../middleware/rateLimit');
 const ctrl = require('../controllers/examTakerController');
 
-const limiter = rateLimit({
-  windowMs: 60 * 1000,
-  limit: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many attempts. Wait a minute and try again.' },
-});
+// Generous on purpose: a whole room of agents often shares one office IP.
+// Guessing tokens is stopped separately by the wrong-token counter in the controller.
+const general = limit({ name: 'exam', max: 300, windowMs: 60 * 1000, message: 'Too many requests. Wait a moment and try again.' });
 
-router.post('/start', limiter, ctrl.start);
-router.post('/submit', limiter, ctrl.submit);
+router.post('/lookup', general, ctrl.lookup);
+router.post('/start', general, ctrl.start);
+router.post('/submit', general, ctrl.submit);
 
 module.exports = router;
